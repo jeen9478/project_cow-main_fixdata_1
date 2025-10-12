@@ -559,7 +559,12 @@ def rfid_result(rfid_tag):
 
 def process_rfid_tag(rfid_tag):
     """ฟังก์ชันทำงานเบื้องหลัง: บันทึก cow_data และเติมข้อมูลวัวจาก animals"""
+    import time
     try:
+        # ✅ หน่วงเวลา 10 วินาที รอให้กล้อง Thermal วัดอุณหภูมิ
+        print(f"⏳ รอ 10 วินาทีให้กล้อง Thermal วัดอุณหภูมิ ก่อนบันทึก RFID {rfid_tag} ...")
+        time.sleep(10)
+
         conn = sqlite3.connect(COW_DB, timeout=30)
         conn.execute("PRAGMA busy_timeout=30000;")
         cur = conn.cursor()
@@ -587,28 +592,30 @@ def process_rfid_tag(rfid_tag):
 
         if row:
             last_id = row[0]
-            # อัปเดต record เดิมที่ยังไม่มี RFID
+            # ✅ อัปเดต record เดิม (เชื่อม RFID + cow info)
             cur.execute("""
                 UPDATE cow_data
                 SET rfid_tag = ?, cow_name=?, gender=?, breed=?, birthdate=?, weight=?
                 WHERE id = ?
             """, (rfid_tag, cow_name, gender, breed, birthdate, weight, last_id))
             audit("rfid.attach_latest", target=rfid_tag, extra={"id": last_id})
+            print(f"🟢 อัปเดต cow_data id={last_id} ด้วย RFID {rfid_tag}")
         else:
-            # หรือถ้าไม่มี record เดิมให้สร้างใหม่
+            # ✅ ถ้ายังไม่มี record (thermal ยังไม่ส่ง) → สร้าง placeholder
             cur.execute("""
                 INSERT INTO cow_data (rfid_tag, cow_name, gender, breed, birthdate, weight, 
                                       temperature, status, timestamp)
                 VALUES (?, ?, ?, ?, ?, ?, NULL, 'ปกติ', datetime('now','localtime'))
             """, (rfid_tag, cow_name, gender, breed, birthdate, weight))
             audit("rfid.new_placeholder", target=rfid_tag)
+            print(f"🟡 เพิ่ม cow_data ใหม่ให้ RFID {rfid_tag} (ยังไม่มี temp)")
 
         conn.commit()
         conn.close()
 
         global NEW_DATA
         NEW_DATA = True
-        print(f"✅ RFID {rfid_tag} saved/updated (background)")
+        print(f"✅ RFID {rfid_tag} บันทึกเรียบร้อยหลังรอ 10 วิ")
     except Exception as e:
         print(f"⚠️ RFID error: {e}")
 
