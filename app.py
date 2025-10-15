@@ -310,47 +310,34 @@ def calc_age(birthdate_str):
 # ตัวอย่าง /rfid_status: ส่งเรคคอร์ด cow_data ล่าสุด + โปรไฟล์วัว
 @app.route('/rfid_status')
 def rfid_status():
-    """คืนค่าข้อมูล cow_data ล่าสุดที่มี RFID → ใช้โชว์ในหน้า /realtime"""
     try:
-        conn = sqlite3.connect(COW_DB)
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        cur.execute("""
-            SELECT cd.id, cd.rfid_tag, cd.temperature, cd.status, cd.timestamp,
+        conn = sqlite3.connect(COW_DB); conn.row_factory = sqlite3.Row
+        row = conn.execute("""
+            SELECT cd.rfid_tag, cd.temperature, cd.status, cd.timestamp,
                    a.cow_name, a.gender, a.breed, a.birthdate, a.weight
             FROM cow_data cd
             LEFT JOIN animals a ON cd.rfid_tag = a.rfid_tag
             WHERE cd.rfid_tag IS NOT NULL AND cd.rfid_tag != ''
-            ORDER BY cd.id DESC
+            ORDER BY cd.timestamp DESC
             LIMIT 1
-        """)
-        row = cur.fetchone()
+        """).fetchone()
         conn.close()
+        if not row: return jsonify(ok=True, has_data=False)
 
-        if not row:
-            return jsonify(ok=True, has_data=False)
-
-        # ✅ คำนวณอายุ (ปี)
         age_years = None
         if row["birthdate"]:
             try:
                 bd = datetime.strptime(row["birthdate"], "%Y-%m-%d")
                 age_years = int((datetime.now() - bd).days / 365.25)
-            except:
-                age_years = None
+            except: pass
 
-        # ✅ คืนค่าทั้งหมด รวม status ที่มีจริงใน DB
         return jsonify(
             ok=True, has_data=True,
-            id=row["id"],
-            rfid_tag=row["rfid_tag"],
-            cow_name=row["cow_name"],
-            gender=row["gender"],
-            breed=row["breed"],
-            age_years=age_years,
-            weight=row["weight"],
-            temperature=row["temperature"],
-            status=row["status"],
+            key=f"{row['rfid_tag']}|{row['timestamp']}",  # ใช้แทน id
+            rfid_tag=row["rfid_tag"], cow_name=row["cow_name"],
+            gender=row["gender"], breed=row["breed"],
+            age_years=age_years, weight=row["weight"],
+            temperature=row["temperature"], status=row["status"],
             timestamp=row["timestamp"]
         )
     except Exception as e:
@@ -403,11 +390,11 @@ def get_report_data(start_date=None, end_date=None):
     conn = sqlite3.connect(COW_DB)
     conn.row_factory = sqlite3.Row
     query = """
-        SELECT c.id, c.rfid_tag, c.temperature, c.timestamp, c.image_path,
-               a.cow_name, a.gender, a.breed
-        FROM cow_data c
-        LEFT JOIN animals a ON c.rfid_tag = a.rfid_tag
-        WHERE 1=1
+    SELECT c.rfid_tag, c.temperature, c.timestamp, c.image_path,
+           a.cow_name, a.gender, a.breed
+    FROM cow_data c
+    LEFT JOIN animals a ON c.rfid_tag = a.rfid_tag
+    WHERE 1=1
     """
     params = []
     if start_date:
@@ -458,78 +445,64 @@ def get_data(date=None, temp_min=None, start_time=None, end_time=None):
     conn.row_factory = sqlite3.Row
     q = """
         SELECT
-            c.id, c.rfid_tag, c.temperature, c.timestamp,
+            c.rfid_tag, c.temperature, c.status, c.timestamp,
             c.image_path, c.visible_image_path,
-            COALESCE(c.cow_name, a.cow_name) AS cow_name,
-            COALESCE(c.gender,   a.gender)   AS gender,
-            COALESCE(c.breed,    a.breed)    AS breed,
-            COALESCE(c.birthdate,a.birthdate)AS birthdate,
-            COALESCE(c.weight,   a.weight)   AS weight
+            a.cow_name, a.gender, a.breed, a.birthdate, a.weight
         FROM cow_data c
         LEFT JOIN animals a ON c.rfid_tag = a.rfid_tag
         WHERE 1=1
     """
     params = []
     if temp_min is not None:
-        q += " AND c.temperature>=?"
-        params.append(temp_min)
+        q += " AND c.temperature>=?"; params.append(temp_min)
     if date:
-        q += " AND DATE(c.timestamp)=?"
-        params.append(date)
+        q += " AND DATE(c.timestamp)=?"; params.append(date)
     if start_time:
-        q += " AND time(c.timestamp)>=?"
-        params.append(start_time)
+        q += " AND time(c.timestamp)>=?"; params.append(start_time)
     if end_time:
-        q += " AND time(c.timestamp)<=?"
-        params.append(end_time)
-    q += " ORDER BY c.id DESC"
+        q += " AND time(c.timestamp)<=?"; params.append(end_time)
+    q += " ORDER BY c.timestamp DESC"
     rows = conn.execute(q, params).fetchall()
     conn.close()
-    ...
 
-
-    # เตรียมข้อมูลให้ template + แก้ path รูป
     data = []
     for r in rows:
         d = dict(r)
         raw = d.get('visible_image_path') or d.get('image_path') or ''
         d['img_rel'] = _normalize_rel(raw)
-        # ถ้าย้ายจาก uploads/ ไป images/:
-        # if d['img_rel'].startswith('uploads/'):
-        #     d['img_rel'] = d['img_rel'].replace('uploads/', 'images/')
         data.append(d)
     return data
 
-@app.route("/details/<int:id>")
-def view_details(id):
-    if 'user' not in session:
-        return redirect(url_for('login'))
-
+@app.route("/details/<rfid_tag>/<ts>")
+def view_details(rfid_tag, ts):
+    if 'user' not in session: return redirect(url_for('login'))
     conn = sqlite3.connect(COW_DB, timeout=10, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     row = conn.execute("""
-        SELECT
-            c.id, c.rfid_tag, c.temperature, c.timestamp,
-            c.image_path, c.visible_image_path,
-            COALESCE(c.cow_name, a.cow_name) AS cow_name,
-            COALESCE(c.gender,   a.gender)   AS gender,
-            COALESCE(c.breed,    a.breed)    AS breed,
-            COALESCE(c.birthdate,a.birthdate)AS birthdate,
-            COALESCE(c.weight,   a.weight)   AS weight
+        SELECT c.rfid_tag, c.temperature, c.status, c.timestamp,
+               c.image_path, c.visible_image_path,
+               a.cow_name, a.gender, a.breed, a.birthdate, a.weight
         FROM cow_data c
         LEFT JOIN animals a ON c.rfid_tag = a.rfid_tag
-        WHERE c.id = ?
-        LIMIT 1
-    """, (id,)).fetchone()
+        WHERE c.rfid_tag=? AND c.timestamp=? LIMIT 1
+    """, (rfid_tag, ts)).fetchone()
     conn.close()
-
-    if not row:
-        return "ไม่พบข้อมูล", 404
-
+    if not row: return "ไม่พบข้อมูล", 404
     cow = dict(row)
     raw = cow.get('visible_image_path') or cow.get('image_path') or ''
     cow['img_rel'] = _normalize_rel(raw)
     return render_template("view.html", cow=cow, active_page="dashboard")
+
+@app.route('/delete_image/<rfid_tag>/<ts>', methods=['POST'])
+def delete_image(rfid_tag, ts):
+    try:
+        with sqlite3.connect(COW_DB) as conn:
+            conn.execute("DELETE FROM cow_data WHERE rfid_tag=? AND timestamp=?", (rfid_tag, ts))
+        audit("cow_data.delete", target=f"{rfid_tag}|{ts}")
+        return redirect(url_for('dashboard'))
+    except Exception as e:
+        return f"Error: {e}", 500
+
 
 def load_users():
     if os.path.exists(USERS_FILE):
@@ -558,66 +531,28 @@ def rfid_result(rfid_tag):
 
 
 def process_rfid_tag(rfid_tag):
-    """ฟังก์ชันทำงานเบื้องหลัง: บันทึก cow_data และเติมข้อมูลวัวจาก animals"""
     import time
     try:
-        # ✅ หน่วงเวลา 10 วินาที รอให้กล้อง Thermal วัดอุณหภูมิ
-        print(f"⏳ รอ 10 วินาทีให้กล้อง Thermal วัดอุณหภูมิ ก่อนบันทึก RFID {rfid_tag} ...")
+        print(f"⏳ รอ 10 วิ ก่อนบันทึก placeholder ของ {rfid_tag}")
         time.sleep(10)
-
-        conn = sqlite3.connect(COW_DB, timeout=30)
-        conn.execute("PRAGMA busy_timeout=30000;")
-        cur = conn.cursor()
-
-        # ✅ ดึงข้อมูลวัวจากตาราง animals ก่อน
-        cur.execute("""
-            SELECT cow_name, gender, breed, birthdate, weight
-            FROM animals WHERE rfid_tag = ?
-        """, (rfid_tag,))
-        cow = cur.fetchone()
-
-        if cow:
-            cow_name, gender, breed, birthdate, weight = cow
-        else:
-            cow_name = gender = breed = birthdate = weight = None
-
-        # ✅ หา cow_data ล่าสุดที่ยังไม่มี RFID
-        cur.execute("""
-            SELECT id FROM cow_data 
-            WHERE rfid_tag IS NULL OR rfid_tag='' 
-            ORDER BY id DESC 
-            LIMIT 1
-        """)
-        row = cur.fetchone()
-
-        if row:
-            last_id = row[0]
-            # ✅ อัปเดต record เดิม (เชื่อม RFID + cow info)
+        with sqlite3.connect(COW_DB, timeout=30) as conn:
+            cur = conn.cursor()
+            # มี placeholder ค้างอยู่แล้วหรือยัง (temp ยัง NULL)
             cur.execute("""
-                UPDATE cow_data
-                SET rfid_tag = ?, cow_name=?, gender=?, breed=?, birthdate=?, weight=?
-                WHERE id = ?
-            """, (rfid_tag, cow_name, gender, breed, birthdate, weight, last_id))
-            audit("rfid.attach_latest", target=rfid_tag, extra={"id": last_id})
-            print(f"🟢 อัปเดต cow_data id={last_id} ด้วย RFID {rfid_tag}")
-        else:
-            # ✅ ถ้ายังไม่มี record (thermal ยังไม่ส่ง) → สร้าง placeholder
-            cur.execute("""
-                INSERT INTO cow_data (rfid_tag, cow_name, gender, breed, birthdate, weight, 
-                                      temperature, status, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?, NULL, 'ปกติ', datetime('now','localtime'))
-            """, (rfid_tag, cow_name, gender, breed, birthdate, weight))
-            audit("rfid.new_placeholder", target=rfid_tag)
-            print(f"🟡 เพิ่ม cow_data ใหม่ให้ RFID {rfid_tag} (ยังไม่มี temp)")
-
-        conn.commit()
-        conn.close()
-
-        global NEW_DATA
-        NEW_DATA = True
-        print(f"✅ RFID {rfid_tag} บันทึกเรียบร้อยหลังรอ 10 วิ")
+                SELECT timestamp FROM cow_data
+                WHERE rfid_tag=? AND temperature IS NULL
+                ORDER BY timestamp DESC LIMIT 1
+            """, (rfid_tag,))
+            ph = cur.fetchone()
+            if not ph:
+                cur.execute("""
+                    INSERT INTO cow_data (rfid_tag, temperature, status, timestamp)
+                    VALUES (?, NULL, 'ปกติ', datetime('now','localtime'))
+                """, (rfid_tag,))
+            conn.commit()
+        audit("rfid.placeholder", target=rfid_tag)
     except Exception as e:
-        print(f"⚠️ RFID error: {e}")
+        print("RFID error:", e)
 
 @app.route('/audit_logs')
 @role_required('superadmin')
@@ -1007,134 +942,67 @@ def upload():
     image = request.files.get('image')
     visible_image = request.files.get('visible_image')
     temperature = request.form.get('temperature')
-    rfid_tag = request.form.get('rfid_tag')
+    rfid_tag = (request.form.get('rfid_tag') or '').strip()
 
-    if not temperature:
-        return "Missing temperature", 400
-
-    try:
-        temp_val = float(temperature.strip())
-    except ValueError:
-        return "Invalid temperature", 400
+    if not temperature: return "Missing temperature", 400
+    try: temp_val = float(temperature.strip())
+    except ValueError: return "Invalid temperature", 400
 
     ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+    rel_thermal = rel_visible = None
+    abs_thermal_for_alert = None
 
-    # ✅ ดึงข้อมูลวัวจาก animals
-    cow_name = gender = breed = birthdate = weight = None
-    try:
-        conn = sqlite3.connect(COW_DB)
-        cur = conn.cursor()
-        cur.execute("""
-            SELECT cow_name, gender, breed, birthdate, weight
-            FROM animals WHERE rfid_tag = ?
-        """, (rfid_tag,))
-        cow_info = cur.fetchone()
-        conn.close()
-        if cow_info:
-            cow_name, gender, breed, birthdate, weight = cow_info
-    except Exception as e:
-        print("⚠️ animals.db query error:", e)
-
-    # -------------------------------
-    # อุณหภูมิสูง (>= 41°C)
-    # -------------------------------
-    if temp_val >= TEMP_THRESHOLD:
-        thermal_fname = f"thermal_{ts}.jpg"
-        visible_fname = f"visible_{ts}.jpg"
-        rel_thermal = f"static/uploads/{thermal_fname}"
-        rel_visible = f"static/uploads/{visible_fname}"
-
-        abs_thermal = os.path.join(os.getcwd(), rel_thermal).replace("\\", "/")
-        abs_visible = os.path.join(os.getcwd(), rel_visible).replace("\\", "/")
-
+    if image:
+        rel_thermal = f"static/uploads/thermal_{ts}.jpg"
+        abs_thermal = os.path.join(os.getcwd(), rel_thermal).replace("\\","/")
         os.makedirs(os.path.dirname(abs_thermal), exist_ok=True)
         image.save(abs_thermal)
+        abs_thermal_for_alert = abs_thermal
+    if visible_image:
+        rel_visible = f"static/uploads/visible_{ts}.jpg"
+        abs_visible = os.path.join(os.getcwd(), rel_visible).replace("\\","/")
+        os.makedirs(os.path.dirname(abs_visible), exist_ok=True)
         visible_image.save(abs_visible)
 
-        conn = sqlite3.connect(COW_DB)
+    status_txt = "สูง" if temp_val >= TEMP_THRESHOLD else "ปกติ"
+
+    with sqlite3.connect(COW_DB) as conn:
         cur = conn.cursor()
+        # หา placeholder ล่าสุดของแท็กนี้
+        cur.execute("""
+            SELECT timestamp FROM cow_data
+            WHERE rfid_tag=? AND temperature IS NULL
+            ORDER BY timestamp DESC LIMIT 1
+        """, (rfid_tag,))
+        ph = cur.fetchone()
 
-        # ✅ หาว่า cow_data ล่าสุดของ RFID นี้คือ id อะไร
-        cur.execute("SELECT id FROM cow_data WHERE rfid_tag=? ORDER BY id DESC LIMIT 1", (rfid_tag,))
-        last = cur.fetchone()
-
-        if last:
-            last_id = last[0]
+        if ph:
             cur.execute("""
                 UPDATE cow_data
                 SET temperature=?, status=?, timestamp=datetime('now','localtime'),
-                    image_path=?, visible_image_path=?,
-                    cow_name=?, gender=?, breed=?, birthdate=?, weight=?
-                WHERE id=?
-            """, (
-                temp_val, "สูง",
-                rel_thermal, rel_visible,
-                cow_name, gender, breed, birthdate, weight,
-                last_id
-            ))
+                    image_path=COALESCE(?, image_path),
+                    visible_image_path=COALESCE(?, visible_image_path)
+                WHERE rfid_tag=? AND timestamp=?
+            """, (temp_val, status_txt, rel_thermal, rel_visible, rfid_tag, ph[0]))
+            action = "cow_data.update_placeholder"
         else:
-            # ✅ ถ้ายังไม่มี record สำหรับ RFID นี้เลย ให้ insert ใหม่แทน
             cur.execute("""
                 INSERT INTO cow_data (
-                    temperature, status, timestamp,
-                    image_path, visible_image_path,
-                    cow_name, gender, breed, birthdate, weight, rfid_tag
-                ) VALUES (?, ?, datetime('now','localtime'),
-                          ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                temp_val, "สูง",
-                rel_thermal, rel_visible,
-                cow_name, gender, breed, birthdate, weight, rfid_tag
-            ))
-
+                    rfid_tag, temperature, status, timestamp,
+                    image_path, visible_image_path
+                ) VALUES (?, ?, ?, datetime('now','localtime'), ?, ?)
+            """, (rfid_tag, temp_val, status_txt, rel_thermal, rel_visible))
+            action = "cow_data.insert"
         conn.commit()
-        conn.close()
 
-
-        send_telegram_alert(temp_val, abs_thermal)
-        audit("cow_data.insert_high", target=rfid_tag, extra={"temperature": temp_val})
-        print(f"✅ Saved + Alert: {temp_val} °C (RFID: {rfid_tag})")
-        return "บันทึกสำเร็จ", 200
-
-    # -------------------------------
-    # อุณหภูมิปกติ (< 41°C)
-    # -------------------------------
-    else:
-        conn = sqlite3.connect(COW_DB)
-        cur = conn.cursor()
-        cur.execute("""
-            INSERT INTO cow_data (
-                temperature, status, timestamp,
-                rfid_tag, cow_name, gender, breed, birthdate, weight
-            ) VALUES (?, ?, datetime('now','localtime'), ?, ?, ?, ?, ?, ?)
-        """, (
-            temp_val, "ปกติ", rfid_tag, cow_name, gender, breed, birthdate, weight
-        ))
-        conn.commit()
-        conn.close()
-
-        audit("cow_data.insert_normal", target=rfid_tag, extra={"temperature": temp_val})
-        print(f"✅ Saved: ปกติ (RFID: {rfid_tag})")
-        return "บันทึกสำเร็จ (ปกติ)", 200
-
-        
-
+    if temp_val >= TEMP_THRESHOLD:
+        send_telegram_alert(temp_val, abs_thermal_for_alert)
+    audit(action, target=rfid_tag, extra={"temperature": temp_val})
     return "บันทึกสำเร็จ", 200
+
 # -------------------- Delete Image ------------------------
 from flask import redirect, url_for
 
-@app.route('/delete_image/<int:image_id>', methods=['POST'])
-def delete_image(image_id):
-    try:
-        conn = sqlite3.connect(COW_DB)
-        cur = conn.cursor()
-        cur.execute("DELETE FROM cow_data WHERE id=?", (image_id,))
-        conn.commit()
-        conn.close()
-        return redirect(url_for('dashboard'))
-    except Exception as e:
-        return f"Error: {e}", 500
-    audit("cow_data.delete", target=str(image_id))
 # -------------------- Realtime ------------------------
 @app.route('/realtime')
 def realtime_camera():
@@ -1169,11 +1037,11 @@ def report_page():
     age_filter = request.args.get('age', '').strip()
 
     query = """
-        SELECT cd.id, cd.rfid_tag, cd.temperature, cd.status, cd.timestamp,
-               a.cow_name, a.gender, a.breed, a.birthdate, a.weight
-        FROM cow_data cd
-        LEFT JOIN animals a ON cd.rfid_tag = a.rfid_tag
-        WHERE 1=1
+    SELECT cd.rfid_tag, cd.temperature, cd.status, cd.timestamp,
+           a.cow_name, a.gender, a.breed, a.birthdate, a.weight
+    FROM cow_data cd
+    LEFT JOIN animals a ON cd.rfid_tag = a.rfid_tag
+    WHERE 1=1
     """
     params = []
     if cow_name:
@@ -1241,13 +1109,14 @@ def api_report_data():
     conn.row_factory = sqlite3.Row
     cur = conn.cursor()
     cur.execute("""
-        SELECT cd.id, cd.rfid_tag, cd.temperature, cd.status, cd.timestamp,
-               a.cow_name, a.gender, a.breed, a.birthdate, a.weight
-        FROM cow_data cd
-        LEFT JOIN animals a ON cd.rfid_tag = a.rfid_tag
-        ORDER BY cd.timestamp DESC
-        LIMIT 100
+    SELECT cd.rfid_tag, cd.temperature, cd.status, cd.timestamp,
+           a.cow_name, a.gender, a.breed, a.birthdate, a.weight
+    FROM cow_data cd
+    LEFT JOIN animals a ON cd.rfid_tag = a.rfid_tag
+    ORDER BY cd.timestamp DESC
+    LIMIT 100
     """)
+
     
     rows = []
     for r in cur.fetchall():
