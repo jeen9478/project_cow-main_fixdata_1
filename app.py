@@ -45,7 +45,6 @@ PI_STREAM_BASE = os.getenv("PI_STREAM_BASE", "http://172.20.10.3:5001")
 # ---------------- Telegram Config ----------------
 TELEGRAM_TOKEN = "8319289537:AAHFg85Qv1dtVNh9M1F8d6uaoqwS_sF2yIg"
 TELEGRAM_CHAT_ID = "6316752016"
-TEMP_THRESHOLD = 41.0  # เกณฑ์อุณหภูมิ (°C)
 
 def send_telegram_alert(temp, image_path=None):
     """ส่งข้อความแจ้งเตือน + แนบรูปไป Telegram"""
@@ -369,16 +368,13 @@ def get_db():
 
 
 def get_cow_data(start_date=None, end_date=None):
-    """ดึงข้อมูล cow_data ตามช่วงวันที่"""
     conn = get_db()
-    query = "SELECT id, temperature, timestamp, image_path FROM cow_data WHERE 1=1"
+    query = "SELECT temperature, timestamp, image_path FROM cow_data WHERE 1=1"
     params = []
     if start_date:
-        query += " AND date(timestamp) >= date(?)"
-        params.append(start_date)
+        query += " AND date(timestamp) >= date(?)"; params.append(start_date)
     if end_date:
-        query += " AND date(timestamp) <= date(?)"
-        params.append(end_date)
+        query += " AND date(timestamp) <= date(?)"; params.append(end_date)
     query += " ORDER BY timestamp DESC"
     rows = conn.execute(query, params).fetchall()
     conn.close()
@@ -390,12 +386,13 @@ def get_report_data(start_date=None, end_date=None):
     conn = sqlite3.connect(COW_DB)
     conn.row_factory = sqlite3.Row
     query = """
-    SELECT c.rfid_tag, c.temperature, c.timestamp, c.image_path,
-           a.cow_name, a.gender, a.breed
-    FROM cow_data c
-    LEFT JOIN animals a ON c.rfid_tag = a.rfid_tag
-    WHERE 1=1
+        SELECT c.rfid_tag, c.temperature, c.timestamp, c.image_path,
+            a.cow_name, a.gender, a.breed
+        FROM cow_data c
+        LEFT JOIN animals a ON c.rfid_tag = a.rfid_tag
+        WHERE 1=1
     """
+
     params = []
     if start_date:
         query += " AND date(c.timestamp) >= date(?)"
@@ -612,7 +609,7 @@ def add_cow():
 
         conn = sqlite3.connect(COW_DB)
         c = conn.cursor()
-        c.execute("SELECT id FROM animals WHERE rfid_tag=?", (rfid_tag,))
+        c.execute("SELECT 1 FROM animals WHERE rfid_tag=?", (rfid_tag,))
         existing = c.fetchone()
         if existing:
             conn.close()
@@ -964,7 +961,7 @@ def upload():
         os.makedirs(os.path.dirname(abs_visible), exist_ok=True)
         visible_image.save(abs_visible)
 
-    status_txt = "สูง" if temp_val >= TEMP_THRESHOLD else "ปกติ"
+    status_txt = "สูง" if temp_val >= FEVER_THRESHOLD else "ปกติ"
 
     with sqlite3.connect(COW_DB) as conn:
         cur = conn.cursor()
@@ -995,11 +992,10 @@ def upload():
             action = "cow_data.insert"
         conn.commit()
 
-    if temp_val >= TEMP_THRESHOLD:
+    if temp_val >= FEVER_THRESHOLD:
         send_telegram_alert(temp_val, abs_thermal_for_alert)
     audit(action, target=rfid_tag, extra={"temperature": temp_val})
     return "บันทึกสำเร็จ", 200
-
 # -------------------- Delete Image ------------------------
 from flask import redirect, url_for
 
@@ -1011,19 +1007,6 @@ def realtime_camera():
     return render_template('realtime.html',
                            active_page='realtime',
                            pi_stream_base=PI_STREAM_BASE)
-
-# -------------------- Report ------------------------
-# ---------------------------------------
-# Helper Functions
-# ---------------------------------------
-def calc_age(birthdate_str):
-    try:
-        birthdate = datetime.strptime(birthdate_str, "%Y-%m-%d")
-        today = datetime.today()
-        years = today.year - birthdate.year - ((today.month, today.day) < (birthdate.month, birthdate.day))
-        return f"{years} ปี"
-    except:
-        return "-"
 
 # -------------------- Report ------------------------
 @app.route("/report", methods=["GET"])

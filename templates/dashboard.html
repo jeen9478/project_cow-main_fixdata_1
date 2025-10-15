@@ -27,7 +27,7 @@
     </div>
   </div>
 
-  {% if data %}
+  {% if data and data|length > 0 %}
   <div class="row g-4" data-masonry='{"percentPosition": true}'>
     {% for cow in data %}
     <div class="col-sm-6 col-lg-4">
@@ -45,20 +45,25 @@
           <ul class="list-unstyled mb-3">
             <li><strong>🏷️ RFID:</strong> {{ cow['rfid_tag'] or 'ไม่ระบุ' }}</li>
             <li>
-              <strong>🌡️ อุณหภูมิ:</strong> 
-              <span class="{% if cow['temperature'] and cow['temperature'] >= 41 %}text-danger fw-bold{% else %}text-success fw-bold{% endif %}">
-                {{ cow['temperature'] or 'ปกติ' }}{% if cow['temperature'] %} °C{% endif %}
+              <strong>🌡️ อุณหภูมิ:</strong>
+              {% set t = cow['temperature'] %}
+              <span class="{% if t is not none and (t|float) >= 41 %}text-danger fw-bold{% else %}text-success fw-bold{% endif %}">
+                {{ t if t is not none else 'ปกติ' }}{% if t is not none %} °C{% endif %}
               </span>
             </li>
             <li><strong>⏰ เวลา:</strong> {{ cow['timestamp'] }}</li>
           </ul>
           
           <div class="d-flex gap-2">
-            <a href="{{ url_for('view_details', id=cow['id']) }}" class="btn btn-gradient btn-sm flex-fill">
+            <a href="{{ url_for('view_details', rfid_tag=cow['rfid_tag'], ts=cow['timestamp']) }}"
+               class="btn btn-gradient btn-sm flex-fill">
               📋 รายละเอียด
             </a>
-            <form action="{{ url_for('delete_image', image_id=cow['id']) }}" method="post" 
-                  onsubmit="return confirm('คุณแน่ใจหรือไม่ว่าต้องการลบรูปนี้?');" class="flex-fill">
+
+            <form action="{{ url_for('delete_image', rfid_tag=cow['rfid_tag'], ts=cow['timestamp']) }}"
+                  method="post"
+                  onsubmit="return confirm('คุณแน่ใจหรือไม่ว่าต้องการลบรูปนี้?');"
+                  class="flex-fill">
               <button type="submit" class="btn btn-outline-danger btn-sm w-100">🗑️ ลบ</button>
             </form>
           </div>
